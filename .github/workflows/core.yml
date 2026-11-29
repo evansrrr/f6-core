@@ -236,6 +236,38 @@ jobs:
           print(json.dumps(manifest, indent=2))
           PY
 
+      # 清单签名（FreeV6 R5-2）：客户端只信任编译进去的 Ed25519 公钥，清单
+      # 必须带 core.json.sig，信封格式 v1.<keyId>.<base64(签名)>，签名覆盖
+      # core.json 的**原始字节**。与应用更新共用同一把钥匙（仓库 secret）。
+      #
+      # 缺 secret 直接失败：宁可不发，也不发一个未签名的内核清单——客户端在
+      # 严格模式下会拒绝它。
+      - name: Sign core manifest
+        env:
+          SIGNING_KEY: ${{ secrets.FREEV6_UPDATE_SIGNING_KEY }}
+          KEY_ID: "2026-11"
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNING_KEY:-}" ]; then
+            echo "::error::FREEV6_UPDATE_SIGNING_KEY is not set; refusing to publish an unsigned core manifest"
+            exit 1
+          fi
+          cd dist
+          umask 077
+          KEY="$RUNNER_TEMP/f6-core-signing-key.pem"
+          SIG="$RUNNER_TEMP/f6-core-core.sig.bin"
+          PUB="$RUNNER_TEMP/f6-core-signing-key.pub.pem"
+          printf '%s\n' "$SIGNING_KEY" > "$KEY"
+          trap 'rm -f "$KEY" "$SIG" "$PUB"' EXIT
+
+          openssl pkeyutl -sign -inkey "$KEY" -rawin -in core.json -out "$SIG"
+          # 自检：用私钥导出的公钥回验一次，密钥与信封不匹配时在这里就失败。
+          openssl pkey -in "$KEY" -pubout -out "$PUB" 2>/dev/null
+          openssl pkeyutl -verify -pubin -inkey "$PUB" -rawin -in core.json -sigfile "$SIG" >/dev/null
+
+          printf 'v1.%s.%s\n' "$KEY_ID" "$(base64 -w0 "$SIG")" > core.json.sig
+          echo "signed core.json ($(wc -c < core.json) bytes, key $KEY_ID)"
+
       - name: Checksums
         run: |
           set -euo pipefail
